@@ -1,0 +1,133 @@
+name: fraud-detection
+
+x-app: &app
+  image: fraud-detection:local   # built once, by the trainer service
+  pull_policy: never
+  env_file: .env
+  volumes:
+    - models:/app/models
+    - ./data:/app/data:ro
+
+services:
+  kafka:
+    image: apache/kafka:3.9.1
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+
+  kafka-init:
+    image: apache/kafka:3.9.1
+    depends_on:
+      kafka: {condition: service_healthy}
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        set -e
+        for t in transactions fraud-alerts transactions-dlq fraud-alert-stats; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic $$t --partitions 3 --replication-factor 1
+        done
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?create .env from .env.example}
+      POSTGRES_USER: ${POSTGRES_USER:?create .env from .env.example}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set a password in .env}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./sql/01_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 20
+
+  trainer:
+    <<: *app
+    build: .
+    pull_policy: build
+    command: ["python", "-m", "fraud.train"]
+
+  consumer:
+    <<: *app
+    command: ["python", "-m", "fraud.consumer"]
+    restart: unless-stopped
+    depends_on:
+      trainer: {condition: service_completed_successfully}
+      kafka-init: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+
+  producer:
+    <<: *app
+    command: ["python", "-m", "fraud.producer"]
+    restart: on-failure
+    depends_on:
+      trainer: {condition: service_completed_successfully}
+      consumer: {condition: service_started}
+
+  monitor:
+    <<: *app
+    command: ["python", "-m", "fraud.drift"]
+    restart: unless-stopped
+    depends_on:
+      trainer: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+
+  api:
+    <<: *app
+    command: ["uvicorn", "fraud.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    restart: unless-stopped
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      trainer: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+
+  dashboard:
+    <<: *app
+    command: ["streamlit", "run", "dashboard/app.py", "--server.address=0.0.0.0", "--server.port=8501", "--server.headless=true", "--browser.gatherUsageStats=false"]
+    restart: unless-stopped
+    ports: ["127.0.0.1:8501:8501"]
+    depends_on: [api]
+
+  # Optional Java Kafka Streams job: docker compose --profile streams up
+  streams:
+    profiles: ["streams"]
+    build: ./streams
+    restart: unless-stopped
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+    depends_on:
+      kafka-init: {condition: service_completed_successfully}
+
+volumes:
+  models:
+  kafka-data:
+  pg-data:
+  redis-data:
