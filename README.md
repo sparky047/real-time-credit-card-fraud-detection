@@ -16,7 +16,7 @@ PostgreSQL -> FastAPI -> Streamlit        PostgreSQL -> drift monitor -> drift_l
 
 The Streamlit dashboard provides visibility into transaction processing, fraud alerts, flagged transaction rates, and model explanations.
 
-![Real-Time Fraud Detection Dashboard](Docs/images/fraud-dashboard.webp.png)
+![Real-Time Fraud Detection Dashboard](docs/images/fraud-dashboard.png)
 
 ## Folder structure
 
@@ -137,4 +137,3 @@ the training reference, or score PSI > 0.2, or the flag rate exceeds 3x the refe
   insert is skipped, the unpublished alert is sent, and the offset is committed.
 
 
-[def]: Docs/images/fraud-dashboard.webp
