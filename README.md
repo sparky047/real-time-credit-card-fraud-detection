@@ -3,13 +3,20 @@
 A CSV of card transactions is replayed into Kafka, scored by XGBoost, posted to a double-entry
 ledger in PostgreSQL, and monitored on a Streamlit dashboard.
 
-```
+## Architecture
+
+```text
 creditcard.csv -> producer -> [transactions] -> consumer -> PostgreSQL (transactions, ledger, alerts)
                                                   |  ^  \-> [fraud-alerts] -> (optional) Kafka Streams
                                                   |  |
                                    SHAP <---------+  Redis (rolling features)
 PostgreSQL -> FastAPI -> Streamlit        PostgreSQL -> drift monitor -> drift_log
 ```
+## Dashboard Preview
+
+The Streamlit dashboard provides visibility into transaction processing, fraud alerts, flagged transaction rates, and model explanations.
+
+![Real-Time Fraud Detection Dashboard](Docs/images/fraud-dashboard.webp.png)
 
 ## Folder structure
 
@@ -128,3 +135,6 @@ the training reference, or score PSI > 0.2, or the flag rate exceeds 3x the refe
 - Why a time split? A random split lets the model learn from the future.
 - What happens if the consumer crashes after the database commit? The message is redelivered, the
   insert is skipped, the unpublished alert is sent, and the offset is committed.
+
+
+[def]: Docs/images/fraud-dashboard.webp
